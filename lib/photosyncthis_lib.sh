@@ -135,34 +135,77 @@ verify_copy() {
     exit 2
   fi
 
+  VERIFIED_MANIFEST="$LOG_DIR/verified-$STAMP.txt"
+  cp "$src_manifest" "$VERIFIED_MANIFEST"
+
   log "Verification PASSED — all $src_count files accounted for."
+  log "Verified manifest written to: $VERIFIED_MANIFEST"
 }
 
 clear_source() {
   local src="$1"
-  local src_manifest="$2"
+  local verified_manifest="$2"
   local dst="$3"
 
+  [[ -f "$verified_manifest" ]] || die "Verified manifest not found: $verified_manifest"
+
   if is_dry_run; then
-    skip "clear source: $src"
+    skip "clear source from verified manifest: $src"
     return 0
   fi
 
+  local file_count
+  file_count=$(wc -l < "$verified_manifest" | tr -d ' ')
+
   echo
-  echo "All $(wc -l < "$src_manifest" | tr -d ' ') files verified at:"
+  echo "Verified backup exists at:"
   echo "  $dst"
   echo
+  echo "This step will delete ONLY the $file_count verified files listed in:"
+  echo "  $verified_manifest"
+  echo
+  echo "It will NOT do a blanket delete of the source."
+  echo
 
-  read -r -p "Type DELETE to clear the source: " confirm
+  read -r -p "Type DELETE to remove only verified files from the source: " confirm
   [[ "$confirm" == "DELETE" ]] || {
     log "Deletion cancelled by user"
     exit 3
   }
 
-  log "Clearing source files..."
-  find "$src" -type f -delete
+  log "Deleting only verified files from source..."
+
+  local relpath fullpath deleted_count missing_count failed_count
+  deleted_count=0
+  missing_count=0
+  failed_count=0
+
+  while IFS='|' read -r relpath _size; do
+    [[ -n "$relpath" ]] || continue
+    fullpath="$src/$relpath"
+
+    if [[ -f "$fullpath" ]]; then
+      if rm -- "$fullpath"; then
+        log "Deleted: $relpath"
+        ((deleted_count+=1))
+      else
+        log "FAILED to delete: $relpath"
+        ((failed_count+=1))
+      fi
+    else
+      log "Already missing, skipped: $relpath"
+      ((missing_count+=1))
+    fi
+  done < "$verified_manifest"
+
+  if (( failed_count > 0 )); then
+    die "One or more verified files could not be deleted. Aborting."
+  fi
+
   find "$src" -mindepth 1 -depth -type d -empty -delete 2>/dev/null || true
-  log "Source cleared."
+
+  log "Verified file deletion complete."
+  log "Deleted: $deleted_count, already missing: $missing_count, failed: $failed_count"
 }
 
 run_copy() {
@@ -185,7 +228,8 @@ run_copy() {
 
 finish_run() {
   sync || true
-  eject_source
+  # not sure we want to auto do this
+  #eject_source
   beep
   log "Done. Intake folder: $RUN_DIR"
 }
@@ -214,7 +258,7 @@ main() {
   verify_copy "$SOURCE_ROOT" "$RUN_DIR" "$SRC_MANIFEST" "$DST_MANIFEST"
 
   if should_clear_source; then
-    clear_source "$SOURCE_ROOT" "$SRC_MANIFEST" "$RUN_DIR"
+    clear_source "$SOURCE_ROOT" "$VERIFIED_MANIFEST" "$RUN_DIR"
   fi
 
   finish_run
